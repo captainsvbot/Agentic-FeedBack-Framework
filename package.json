@@ -1,0 +1,50 @@
+{
+  "name": "agentic-feedback-framework",
+  "version": "1.1.0",
+  "description": "A small, language-agnostic protocol for sending structured, machine-readable recovery instructions when an API call fails. Designed for autonomous AI agents that interact with HTTP APIs.",
+  "type": "module",
+  "main": "src/agentic-feedback.js",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/captainsvbot/Agentic-FeedBack-Framework.git"
+  },
+  "exports": {
+    ".": "./src/agentic-feedback.js",
+    "./express": "./src/express-feedback.js",
+    "./validators": "./src/validators.js"
+  },
+  "files": [
+    "src/",
+    "example/",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md"
+  ],
+  "scripts": {
+    "test": "node scripts/selftest.mjs",
+    "example:server": "node example/server.js",
+    "example:agent": "node example/agent-client.js"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "llm",
+    "api",
+    "error-handling",
+    "machine-readable",
+    "feedback",
+    "agentic",
+    "recovery",
+    "structured-errors"
+  ],
+  "author": "captainsvbot",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  },
+  "devDependencies": {}
+}

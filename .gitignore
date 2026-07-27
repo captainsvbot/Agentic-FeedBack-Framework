@@ -1,0 +1,69 @@
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+package-lock.json.bak
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# OS
+.DS_Store
+desktop.ini
+ehthumbs.db
+ehthumbs_vista.db
+.Trashes
+.Trash-*
+
+# Logs
+logs/
+*.log
+logs
+*.pid
+*.seed
+*.pid.lock
+
+# Test
+coverage/
+.nyc_output/
+
+# Build / dist
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# Environment files (NEVER commit)
+.env
+.env.local
+.env.*.local
+.env.development
+.env.production
+.env.test
+*.env
+**/.env
+**/.env.*
+
+# Secrets (defense in depth — should never be in repo)
+*.pem
+*.key
+*.wif
+*.seed
+secrets/
+credentials/
+
+# Local state
+.cache/
+.tmp/
+tmp/
+.turbo/
+
+# Yarn / pnpm
+.yarn/
+.pnpm-store/
