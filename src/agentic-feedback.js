@@ -48,15 +48,15 @@
  *
  *   {
  *     "ok": false,
- *     "error": "minAmountOut must be strictly less than 495 (1% of quote 500)",
- *     "code": "SLIPPAGE_TOO_TIGHT",
+ *     "error": "maxPricePerUnit must be no more than 605 (1% above quote 600)",
+ *     "code": "PRICE_DRIFTED",
  *     "feedback": {
- *       "expected": "minAmountOut must be strictly less than {maxAllowed} ({slippagePct}% of quote {amountOut})",
- *       "current":  { "minAmountOut": 600, "quote": 500 },
- *       "suggestion": { "minAmountOut": 490 },
+ *       "expected": "maxPricePerUnit must be no more than {maxAllowed} ({slippagePct}% above quote {amountOut})",
+ *       "current":  { "maxPricePerUnit": 600, "quote": 600 },
+ *       "suggestion": { "maxPricePerUnit": 605 },
  *       "retryable": true,
- *       "action": "retry_with_lower_minOut",
- *       "docs_url": "https://your-api.com/errors/SLIPPAGE_TOO_TIGHT"
+ *       "action": "retry_with_suggestion",
+ *       "docs_url": "https://your-api.com/errors/PRICE_DRIFTED"
  *     }
  *   }
  *
@@ -85,39 +85,39 @@
  *   // 1. Define an error in the registry (see registry section below).
  *
  *   // 2. In a validator (returns a value, doesn't throw):
- *   function validateMinOut(minAmountOut, quote) {
+ *   function validatePriceCeiling(maxPricePerUnit, quote) {
  *     const slippagePct = 1;
- *     const maxAllowed = Math.floor(quote * (1 - slippagePct / 100));
- *     if (minAmountOut >= maxAllowed) {
+ *     const maxAllowed = Math.ceil(quote * (1 + slippagePct / 100));
+ *     if (maxPricePerUnit < maxAllowed) {
  *       return failWithFeedback(
- *         'SLIPPAGE_TOO_TIGHT',
- *         `minAmountOut ${minAmountOut} too tight (max ${maxAllowed} for ${slippagePct}% slippage)`,
- *         { maxAllowed, slippagePct, amountOut: quote, current: { minAmountOut, quote }, safeMin: maxAllowed - 1 }
+ *         'PRICE_DRIFTED',
+ *         `maxPricePerUnit ${maxPricePerUnit} too low (must be at least ${maxAllowed} for ${slippagePct}% slippage)`,
+ *         { maxAllowed, slippagePct, amountOut: quote, current: { maxPricePerUnit, quote }, safeMin: maxAllowed }
  *       );
  *     }
  *     return { ok: true };
  *   }
  *
  *   // 3. In an endpoint handler:
- *   app.post('/api/swap', (req, res) => {
- *     const v = validateMinOut(req.body.minAmountOut, quoteFor(req.body.poolId));
+ *   app.post('/api/orders/quote', (req, res) => {
+ *     const v = validatePriceCeiling(req.body.maxPricePerUnit, quoteFor(req.body.productId));
  *     if (v && v.ok === false) {
  *       return sendError(res, 400, v.code, v.message, v.feedback_params);
  *     }
- *     // ... handle the swap
+ *     // ... handle the order quote
  *   });
  *
  * ---------------------------------------------------------------------------
  * USAGE — AGENT SIDE (any language)
  * ---------------------------------------------------------------------------
  *
- *   const resp = await fetch('/api/swap', { method: 'POST', body: JSON.stringify(req) });
+ *   const resp = await fetch('/api/orders/quote', { method: 'POST', body: JSON.stringify(req) });
  *   if (!resp.ok) {
  *     const body = await resp.json();
  *     // body.feedback is guaranteed to be present on any error
  *     if (body.feedback.retryable && body.feedback.suggestion) {
  *       const retried = { ...req, ...body.feedback.suggestion };
- *       return fetch('/api/swap', { method: 'POST', body: JSON.stringify(retried) });
+ *       return fetch('/api/orders/quote', { method: 'POST', body: JSON.stringify(retried) });
  *     }
  *     // unrecoverable — surface the docs URL to the operator
  *     throw new Error(`${body.code}: ${body.feedback.expected} (${body.feedback.docs_url})`);
@@ -234,7 +234,7 @@ const VALID_ACTIONS = new Set(Object.values(FEEDBACK_ACTIONS));
 // — no conditionals, no nesting, no logic. This keeps them safe (no
 // injection) and easy to validate.
 //
-// Objects render as JSON (so arrays of failed UTXOs, etc. are readable).
+// Objects render as JSON (so arrays of failed items, etc. are readable).
 // Missing params leave the placeholder visible — better than hiding it.
 
 export function renderTemplate(template, params) {
@@ -247,7 +247,7 @@ export function renderTemplate(template, params) {
         try { return JSON.stringify(v); } catch (_) { return String(v); }
       }
       // Preserve the original type for primitives: numeric suggestion values
-      // (e.g. { minAmountOut: 494 }) must stay numeric so the agent can
+      // (e.g. { maxPricePerUnit: 605 }) must stay numeric so the agent can
       // merge them into a request body that expects a number.
       return v;
     }

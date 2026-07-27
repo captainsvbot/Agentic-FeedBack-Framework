@@ -1,5 +1,6 @@
 # Agentic Feedback Framework
 
+> **Errors should not be a wall. They should be a door.**
 > A small, language-agnostic protocol for sending structured, machine-readable
 > recovery instructions when an API call fails. Built for autonomous AI agents
 > that interact with HTTP APIs — but useful for any client that wants
@@ -13,22 +14,55 @@
 
 ## Table of contents
 
-1. [What this is](#what-this-is)
-2. [Why this exists (the problem)](#why-this-exists-the-problem)
-3. [What this prevents](#what-this-prevents)
-4. [Quick start](#quick-start)
-5. [Quickstart for AI agents](#quickstart-for-ai-agents)
-6. [The feedback envelope (the data shape)](#the-feedback-envelope-the-data-shape)
-7. [Server-side usage](#server-side-usage)
-8. [Agent-side usage](#agent-side-usage)
-9. [The action vocabulary](#the-action-vocabulary)
-10. [The registry](#the-registry)
-11. [Discovery: `GET /api/errors`](#discovery-get-apierrors)
-12. [Testing](#testing)
-13. [Adding new error codes](#adding-new-error-codes)
-14. [Language support](#language-support)
-15. [FAQ](#faq)
-16. [License and contributing](#license-and-contributing)
+1. [The thesis](#the-thesis)
+2. [What this is](#what-this-is)
+3. [Why this exists (the problem)](#why-this-exists-the-problem)
+4. [Why this isn't a memory problem](#why-this-isnt-a-memory-problem)
+5. [What this prevents](#what-this-prevents)
+6. [Why both memory and feedback](#why-both-memory-and-feedback)
+7. [Quick start](#quick-start)
+8. [Quickstart for AI agents](#quickstart-for-ai-agents)
+9. [The feedback envelope (the data shape)](#the-feedback-envelope-the-data-shape)
+10. [Server-side usage](#server-side-usage)
+11. [Agent-side usage](#agent-side-usage)
+12. [The action vocabulary](#the-action-vocabulary)
+13. [The registry](#the-registry)
+14. [Discovery: `GET /api/errors`](#discovery-get-apierrors)
+15. [Testing](#testing)
+16. [Adding new error codes](#adding-new-error-codes)
+17. [Language support](#language-support)
+18. [FAQ](#faq)
+19. [License and contributing](#license-and-contributing)
+
+---
+
+## The thesis
+
+**An API should not just accept requests and return failures. It should
+guide autonomous systems toward successful outcomes.**
+
+If the server already knows why a request failed and what the correct
+input should have been, the only sensible thing to do is tell the
+agent. Every failed tool call the server could have explained wastes
+time, burns tokens, and increases the chance of the agent hallucinating
+a solution.
+
+Success responses have been carefully designed for decades. Error
+responses have not — they were designed for developers reading them in
+a browser, not for agents reading them in a hot loop with a context
+budget. As autonomous agents become first-class users of APIs, error
+responses need to evolve. They should be just as informative, just as
+consistent, and just as machine-readable as success responses.
+
+This framework is the contract that makes that real: a small,
+language-agnostic envelope that carries the expected shape, the actual
+offending values, the recovery hint, the retry decision, and the
+controlled-vocabulary action — in a single response body that an
+agent can dispatch on without an LLM call.
+
+The framework is not a memory layer and it does not replace one. It
+makes a different claim: **deterministic recovery should be part of
+the API contract, not a side effect of an agent's prompt.**
 
 ---
 
@@ -87,34 +121,34 @@ and a single semantic meaning.
 
 ### What it looks like
 
-Here's a real exchange. The agent asks the server to swap 600 tokens
-out, with `minAmountOut` set tight:
+Here's a real exchange. An agent calls an order-pricing endpoint and
+asks for a price quote with a tight tolerance:
 
 ```http
-POST /api/swap HTTP/1.1
+POST /api/orders/quote HTTP/1.1
 Content-Type: application/json
 
 {
-  "poolId": "abc123",
-  "direction": "token_to_bsv",
-  "amountIn": 600,
-  "minAmountOut": 600,
-  "userAddress": "1ABC..."
+  "productId": "sku-42",
+  "side": "buy",
+  "quantity": 600,
+  "maxPricePerUnit": 600,
+  "customerId": "cust-7821"
 }
 ```
 
-The server rejects (slippage too tight for a 1% tolerance). Without the
-framework, the response would be:
+The server rejects (the price has drifted past the 1% tolerance since
+the quote was issued). Without the framework, the response would be:
 
 ```json
 {
   "ok": false,
-  "error": "slippage too tight"
+  "error": "price has drifted past tolerance"
 }
 ```
 
-The agent now has to guess what "slippage too tight" means, what the
-correct slippage is, and how to fix the request. It will likely fail
+The agent now has to guess what "drifted past tolerance" means, what
+the current price is, and how to fix the request. It will likely fail
 several times.
 
 With the framework, the response is:
@@ -122,20 +156,20 @@ With the framework, the response is:
 ```json
 {
   "ok": false,
-  "error": "minAmountOut 600 exceeds quote * 0.99 (594)",
-  "code": "SLIPPAGE_TOO_TIGHT",
+  "error": "maxPricePerUnit 600 exceeds quoted price * 1.01 (594)",
+  "code": "PRICE_DRIFTED",
   "feedback": {
-    "expected": "minAmountOut must be strictly less than 594 (1% of quote 600)",
+    "expected": "maxPricePerUnit must be no more than 606 (1% above the current quote of 600)",
     "current": {
-      "minAmountOut": 600,
-      "quote": 600
+      "maxPricePerUnit": 600,
+      "currentQuote": 600
     },
     "suggestion": {
-      "minAmountOut": 593
+      "maxPricePerUnit": 606
     },
     "retryable": true,
-    "action": "retry_with_lower_minOut",
-    "docs_url": "https://your-api.com/errors/SLIPPAGE_TOO_TIGHT"
+    "action": "retry_with_higher_maxPricePerUnit",
+    "docs_url": "https://your-api.com/errors/PRICE_DRIFTED"
   }
 }
 ```
@@ -153,9 +187,48 @@ And it works. No LLM reasoning, no hallucination, no token waste.
 
 ---
 
+## Why this isn't a memory problem
+
+Many people ask: isn't this just what agent memory is for? Store the
+API's quirks in long-term memory and the agent learns from past
+failures.
+
+Memory is valuable. But memory alone does not solve the biggest
+challenge facing autonomous agents: **reliable execution in unfamiliar
+environments.**
+
+Three realities make memory insufficient on its own:
+
+1. **Not every agent has persistent memory.** Some agents run
+   stateless — every request is the first request. Others lose context
+   through memory compression, summarization, or session restart.
+   Even an agent with perfect memory cannot know how to use every
+   API, tool, or application it encounters for the first time.
+
+2. **Memory does not survive contact with the API.** An agent that
+   learned yesterday that `maxPricePerUnit` must be above 95% of the
+   current quote might, after a memory compaction, "remember" the
+   rule as `must be below 95% of the current quote`. The next request
+   fails. The memory was *wrong*, and the agent has no way to know.
+
+3. **Memory cannot reason about server state.** Even with perfect
+   recall, an agent cannot deduce that a resource it doesn't know
+   exists is required, or that the retry budget is exhausted, or that
+   the only safe retry is with a specific token it has never seen
+   before. These are facts that exist only on the server side at the
+   moment of the request.
+
+The Agentic Feedback Framework addresses what memory cannot: it makes
+the API itself tell the agent what it needs to know to recover on the
+*current* request, regardless of what the agent remembers from the
+past. Memory lets an agent learn from yesterday; feedback lets it
+succeed today.
+
+---
+
 ## What this prevents
 
-The framework is a defense against five classes of failure that
+The framework is a defense against six classes of failure that
 otherwise happen constantly in agentic API interactions:
 
 ### 1. Silent breakage from vague errors
@@ -172,14 +245,14 @@ or surfaces a clear, actionable error to the operator.
 
 ### 2. Hallucinated parameters
 
-**Without the framework:** an LLM looks at `"minAmountOut too high"`
-and "fixes" it by changing `amountIn` instead — a plausible-sounding
-but completely wrong guess. Now the swap is structured for the wrong
-direction, and the user just spent tokens on nonsense.
+**Without the framework:** an LLM looks at `"maxPricePerUnit too low"`
+and "fixes" it by changing `quantity` instead — a plausible-sounding
+but completely wrong guess. Now the order is structured for the wrong
+quantity, and the user just spent tokens on nonsense.
 
 **With the framework:** the agent's handler is dispatched by `action`,
-not by parsing free text. The `action: "retry_with_lower_minOut"`
-handler is hard-coded to lower `minAmountOut`; it can't hallucinate.
+not by parsing free text. The `action: "retry_with_higher_maxPricePerUnit"`
+handler is hard-coded to raise `maxPricePerUnit`; it can't hallucinate.
 
 ### 3. Wasted reasoning cycles
 
@@ -211,6 +284,55 @@ operator. The operator reads the error, says "you forgot to set
 **With the framework:** the API tells the agent exactly what was
 missing. The agent fixes it. The operator only gets paged for things
 the API genuinely can't answer (server bugs, missing funds, etc.)
+
+### 6. The same mistake across sessions
+
+**Without the framework:** an agent learns that this particular API
+needs `Content-Type: application/json` and stores the lesson in
+memory. After a memory compaction, summarization, or session restart,
+the rule is gone. The agent makes the same wrong request on its first
+call to the API in the new session. The mistake repeats, the tokens
+re-burn, and the user wonders why the agent is "still broken."
+
+**With the framework:** the recovery is encoded in the response
+itself. It doesn't matter whether the agent has any prior context —
+the very first request after a fresh session will get the same
+structured envelope, with the same `suggestion`, and the agent will
+recover in one round-trip. Recovery becomes part of the *API*, not
+part of the *agent's brain*.
+
+---
+
+## Why both memory and feedback
+
+Memory and feedback solve different problems and should not be
+confused.
+
+| | Memory | Feedback |
+|---|---|---|
+| **Timescale** | Past sessions, yesterday's mistake | The current request, right now |
+| **Lifetime** | Persists across sessions | Lives in a single HTTP response |
+| **Subject to compression?** | Yes — every compaction is a chance for the rule to be lost, summarized away, or contradicted | No — the response is the source of truth at the moment of the call |
+| **Can describe server state?** | No — only what the agent remembers having seen | Yes — the server's current view of the request, the resource, the constraints |
+| **Can compute a fix?** | No — memory stores what was, not what should be | Yes — the server can return a `suggestion` object computed from current state |
+| **Failure mode** | Compaction drift, hallucination, "I remember this wrong" | Not used, ignored, or poorly mapped to an action |
+
+Memory allows an agent to **learn from the past.** A feedback
+framework allows an agent to **succeed in the present.** For the
+future of agentic ecosystems, both are important. But without
+deterministic recovery, even the most intelligent models will continue
+wasting resources trying to solve problems the application already
+knows how to fix.
+
+The two complement each other:
+
+- Use **memory** to avoid re-discovering what an API generally does.
+- Use **feedback** to recover from what this specific request got
+  wrong, in this specific moment, on this specific server.
+
+A well-designed agent has both. A well-designed API offers both
+implicitly — feedback as the contract, memory as a client-side
+optimization that the server doesn't need to know about.
 
 ---
 
@@ -466,7 +588,7 @@ A human + LLM readable description of what the request should have
 been, with template variables filled in. For example:
 
 ```
-"minAmountOut must be strictly less than 594 (1% of quote 600)"
+"maxPricePerUnit must be no more than 606 (1% above the current quote of 600)"
 ```
 
 The `expected` field is what an LLM would have tried to hallucinate
@@ -490,7 +612,7 @@ A typical suggestion might be:
 
 ```json
 {
-  "minAmountOut": 593
+  "maxPricePerUnit": 606
 }
 ```
 
@@ -503,7 +625,7 @@ retry succeeds, the agent never has to re-plan the task.
 the agent should give up and surface the error.
 
 Examples:
-- `SLIPPAGE_TOO_TIGHT`: `retryable: true` (lower the min)
+- `PRICE_DRIFTED`: `retryable: true` (raise the max to the new quote)
 - `INVALID_FIELD`: `retryable: false` (the format is wrong; the agent
   needs human help to know the right format)
 - `INSUFFICIENT_FUNDS`: `retryable: true` (the agent or human can fund
@@ -520,24 +642,17 @@ framework ships with a default set:
 
 ```
 retry_with_suggestion
-retry_with_lower_minOut
-retry_with_higher_minOut
-retry_with_higher_amountIn
-retry_with_smaller_amountIn
 wait_and_retry
-recompute_quote
+abort_or_retry
 reauthenticate
-pick_different_pool
 pick_different_value
-fund_account
+use_different_field
 fix_input_format
 fix_address_format
-use_signed_approval
-use_different_field
-use_pure_p2pkh_fee_utxo
-use_different_escrow
+batch_smaller
+wait_for_user_action
+provide_missing_context
 report_bug
-relock_with_valid_inscription
 contact_operator
 no_action_possible
 ```
@@ -557,31 +672,31 @@ agent's logs will. Make these pages real and useful.
 ```js
 import { failWithFeedback, FEEDBACK_REGISTRY } from 'agentic-feedback-framework';
 
-function validateSwap(body) {
-  if (!body.poolId) {
-    return failWithFeedback('MISSING_FIELD', 'poolId is required', {
-      field: 'poolId',
-      got: body.poolId,
-      current: { poolId: body.poolId },
+function validateOrder(body) {
+  if (!body.productId) {
+    return failWithFeedback('MISSING_FIELD', 'productId is required', {
+      field: 'productId',
+      got: body.productId,
+      current: { productId: body.productId },
     });
   }
-  if (body.minAmountOut < 0) {
-    return failWithFeedback('INVALID_FIELD', 'minAmountOut must be >= 0', {
-      field: 'minAmountOut',
+  if (body.maxPricePerUnit < 0) {
+    return failWithFeedback('INVALID_FIELD', 'maxPricePerUnit must be >= 0', {
+      field: 'maxPricePerUnit',
       reason: 'negative value',
-      got: body.minAmountOut,
-      current: { minAmountOut: body.minAmountOut },
+      got: body.maxPricePerUnit,
+      current: { maxPricePerUnit: body.maxPricePerUnit },
     });
   }
   return { ok: true };
 }
 
-app.post('/api/swap', (req, res) => {
-  const v = validateSwap(req.body);
+app.post('/api/orders/quote', (req, res) => {
+  const v = validateOrder(req.body);
   if (v && v.ok === false) {
     return sendError(res, 400, v.code, v.message, v.feedback_params);
   }
-  // ... handle the swap
+  // ... handle the order quote
 });
 ```
 
@@ -590,21 +705,21 @@ app.post('/api/swap', (req, res) => {
 ```js
 import { makeErrorWithFeedback } from 'agentic-feedback-framework';
 
-async function loadPoolOrThrow(poolId) {
-  const pool = await db.findPool(poolId);
-  if (!pool) {
-    throw makeErrorWithFeedback('NOT_FOUND', `pool ${poolId} not found`, {
-      resource: 'pool',
-      got: poolId,
+async function loadProductOrThrow(productId) {
+  const product = await db.findProduct(productId);
+  if (!product) {
+    throw makeErrorWithFeedback('NOT_FOUND', `product ${productId} not found`, {
+      resource: 'product',
+      got: productId,
     });
   }
-  return pool;
+  return product;
 }
 
-app.post('/api/swap', async (req, res) => {
+app.post('/api/orders', async (req, res) => {
   try {
-    const pool = await loadPoolOrThrow(req.body.poolId);
-    // ... do the swap
+    const product = await loadProductOrThrow(req.body.productId);
+    // ... create the order
   } catch (err) {
     // err.code and err.feedback are attached by makeErrorWithFeedback
     if (err.code) {
@@ -641,7 +756,7 @@ app.get('/api/errors', errorsEndpoint({ docsBase: 'https://your-api.com/errors' 
 
 This serves two routes:
 - `GET /api/errors` → `{ docs_base, summary, codes }` (full registry)
-- `GET /api/errors?code=SLIPPAGE_TOO_TIGHT` → single code's full
+- `GET /api/errors?code=PRICE_DRIFTED` → single code's full
   feedback envelope, with empty params filled in, plus the list of
   template parameters
 
@@ -703,33 +818,62 @@ handler for every `action` value:
 
 ```js
 const actionHandlers = {
+  // Generic — the server's `suggestion` body is a drop-in fix.
   retry_with_suggestion: (req, fb) => retryWith(req, fb.suggestion || {}),
-  retry_with_lower_minOut: (req, fb) =>
-    retryWith(req, { minAmountOut: fb.suggestion?.minAmountOut ?? fb.current?.minAmountOut }),
-  retry_with_higher_minOut: (req, fb) =>
-    retryWith(req, { minAmountOut: fb.suggestion?.minAmountOut ?? fb.current?.minAmountOut }),
-  retry_with_higher_amountIn: (req, fb) =>
-    retryWith(req, { amountIn: fb.suggestion?.amountIn ?? fb.current?.amountIn }),
-  retry_with_smaller_amountIn: (req, fb) =>
-    retryWith(req, { amountIn: fb.suggestion?.amountIn ?? fb.current?.amountIn }),
 
+  // Pause + retry — server state will recover on its own.
   wait_and_retry: async (req, fb) => {
-    await sleep(30_000);
+    await sleep((fb.suggestion?.retry_after_s || 30) * 1000);
     return retryWith(req, {});
   },
 
-  pick_different_value: () => { throw new UnrecoverableError('agent must ask LLM for a new value'); },
-  pick_different_pool: () => { throw new UnrecoverableError('agent must enumerate pools'); },
-  fund_account:         () => { throw new UnrecoverableError('agent must wait for human to fund'); },
-  reauthenticate:       () => { throw new UnrecoverableError('agent must refresh credentials'); },
-  recompute_quote:      () => { throw new UnrecoverableError('agent must call /quote first'); },
-  fix_input_format:     (req, fb) => retryWith(req, fb.suggestion || {}),
-  fix_address_format:   (req, fb) => retryWith(req, fb.suggestion || {}),
-  use_different_field:  (req, fb) => retryWith(req, fb.suggestion || {}),
+  // Same as wait_and_retry but for an in-progress operation.
+  abort_or_retry: async (req, fb) => {
+    await sleep((fb.suggestion?.retry_after_s || 30) * 1000);
+    return retryWith(req, {});
+  },
 
-  report_bug:        () => { throw new UnrecoverableError('server bug; report to operator'); },
-  contact_operator:  () => { throw new UnrecoverableError('operator action required'); },
-  no_action_possible: (req, fb) => { throw new UnrecoverableError(`${fb.expected} (${fb.docs_url})`); },
+  // Re-fetch credentials and retry.
+  reauthenticate: async (req, fb) => {
+    throw new UnrecoverableError('agent must refresh credentials');
+  },
+
+  // Server has a different handle / slug / identifier it can suggest.
+  pick_different_value: (req, fb) => retryWith(req, fb.suggestion || {}),
+
+  // Wrong field name was used; merge the suggested replacement.
+  use_different_field: (req, fb) => retryWith(req, fb.suggestion || {}),
+
+  // Wrong type / format; merge the suggested replacement.
+  fix_input_format:    (req, fb) => retryWith(req, fb.suggestion || {}),
+
+  // Address on the wrong network; merge the suggested replacement.
+  fix_address_format:  (req, fb) => retryWith(req, fb.suggestion || {}),
+
+  // Server has a max batch size in suggestion.batchSize.
+  batch_smaller: (req, fb) =>
+    retryWith(req, { ...req.body, items: req.body.items?.slice(0, fb.suggestion?.batchSize) }),
+
+  // Stop — a human needs to take action (fund account, approve, etc.).
+  wait_for_user_action: (req, fb) => {
+    throw new UnrecoverableError(`a human must take action — see ${fb.docs_url}`);
+  },
+
+  // Stop — agent needs to fetch missing context (a parent ID, etc.).
+  provide_missing_context: (req, fb) => {
+    throw new UnrecoverableError(`agent needs more context — see ${fb.expected} (${fb.docs_url})`);
+  },
+
+  // Stop — server-side bug; report to operator.
+  report_bug: () => { throw new UnrecoverableError('server bug; report to operator'); },
+
+  // Stop — operator action required.
+  contact_operator: () => { throw new UnrecoverableError('operator action required'); },
+
+  // Stop — generic catch-all for unrecoverable errors.
+  no_action_possible: (req, fb) => {
+    throw new UnrecoverableError(`${fb.expected} (${fb.docs_url})`);
+  },
 };
 ```
 
@@ -746,49 +890,37 @@ complete set, grouped by what the agent should do:
 
 ### "Just retry with the server's suggestion"
 
-| Action                          | When to use                                            |
-|---------------------------------|--------------------------------------------------------|
-| `retry_with_suggestion`         | Generic — the server's `suggestion` body is a fix.     |
-| `retry_with_lower_minOut`       | Slippage was too tight; use the lower `minAmountOut`.  |
-| `retry_with_higher_minOut`      | Slippage was too loose; raise `minAmountOut`.          |
-| `retry_with_higher_amountIn`    | Amount below the floor; raise `amountIn`.              |
-| `retry_with_smaller_amountIn`   | Amount above the floor; lower `amountIn`.              |
-| `wait_and_retry`                | Server state will recover; sleep then retry.           |
-| `recompute_quote`               | The quote is stale; call `/quote` and retry.           |
+| Action                   | When to use                                                       |
+|--------------------------|-------------------------------------------------------------------|
+| `retry_with_suggestion`  | Generic — merge `feedback.suggestion` into the request and resend. |
+| `batch_smaller`          | Server has a `suggestion.batchSize`; shrink and resend.            |
+| `pick_different_value`   | The server computed a safe replacement value; merge and resend.    |
+| `use_different_field`    | The wrong field was used; switch to the suggested field.           |
+| `fix_input_format`       | A field has the wrong type/format; merge `suggestion` and resend.  |
+| `fix_address_format`     | An address is on the wrong network; merge `suggestion` and resend. |
 
-### "Pick a different value"
+### "Pause and retry"
 
-| Action                    | When to use                                            |
-|---------------------------|--------------------------------------------------------|
-| `pick_different_pool`     | Pool is exhausted or wrong; try another.               |
-| `pick_different_value`    | A handle/name/ID is taken; ask LLM for a new one.      |
-| `use_different_escrow`    | The escrow address is wrong; use a different one.      |
-| `use_different_field`     | The wrong field was used; switch to the right one.     |
+| Action           | When to use                                                |
+|------------------|------------------------------------------------------------|
+| `wait_and_retry` | Server state will recover; sleep and resend.               |
+| `abort_or_retry` | Same, but for an in-progress operation that may need abort. |
 
-### "Format/identity fixes"
+### "Reauthenticate and retry"
 
-| Action                          | When to use                                            |
-|---------------------------------|--------------------------------------------------------|
-| `fix_input_format`              | A field has the wrong type/format.                     |
-| `fix_address_format`            | The address is the wrong network.                      |
-| `use_signed_approval`           | Server wants a signed message, not raw auth.           |
-| `use_pure_p2pkh_fee_utxo`       | Fee UTXO is an inscription; pick a clean P2PKH UTXO.  |
-| `relock_with_valid_inscription` | The escrow UTXO isn't a real inscription.              |
+| Action           | When to use                                       |
+|------------------|---------------------------------------------------|
+| `reauthenticate` | Credentials are missing or expired; refresh and resend. |
 
-### "Wait for human"
+### "Stop — surface to a human or operator"
 
-| Action                | When to use                                            |
-|-----------------------|--------------------------------------------------------|
-| `fund_account`        | The agent's wallet doesn't have enough funds.          |
-| `reauthenticate`      | Credentials are missing or expired.                    |
-
-### "Give up"
-
-| Action                | When to use                                            |
-|-----------------------|--------------------------------------------------------|
-| `report_bug`          | Server-side invariant violation; the server refused.   |
-| `contact_operator`    | Operator action is required (config, etc.).            |
-| `no_action_possible`  | Generic catch-all for unrecoverable errors.            |
+| Action                   | When to use                                                  |
+|--------------------------|--------------------------------------------------------------|
+| `wait_for_user_action`   | A human must do something first (fund account, approve, etc.). |
+| `provide_missing_context`| The agent must supply missing context (a parent ID, etc.).  |
+| `report_bug`             | Server-side invariant violation; report to operator.        |
+| `contact_operator`       | Operator action is required (config, permissions, etc.).    |
+| `no_action_possible`     | Generic catch-all for unrecoverable errors.                 |
 
 ---
 
@@ -1126,16 +1258,19 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for
 the workflow for adding new error codes, new actions, or new
 language bindings.
 
-The framework was originally developed for an agent-first
-decentralized application on Bitcoin SV, where it handled thousands
-of agent requests per day with near-zero debugging cycles from the
-operator. It proved its value there and is now extracted here as a
-standalone, language-agnostic protocol. See [CHANGELOG.md](CHANGELOG.md)
-for the version history.
-
----
+This framework was originally developed for an agent-first
+application that handled thousands of agent requests per day with
+near-zero debugging cycles from the operator. It proved its value
+there and is now extracted here as a standalone, language-agnostic
+protocol. See [CHANGELOG.md](CHANGELOG.md) for the version history.
 
 **If you build something with this framework, open a PR and add it
 to the examples section. The point of the framework is to make agentic
 APIs safer and more debuggable, and the more reference implementations
 we have, the better.**
+
+Whether the agent is interacting with a decentralized exchange, a
+marketplace, a data service, or another autonomous system, failures
+become recoverable events instead of dead ends. The application
+provides the context, the correction, and the recovery path. That is
+the consistent interaction layer this framework exists to enable.

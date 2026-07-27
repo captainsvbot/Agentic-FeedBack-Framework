@@ -109,8 +109,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   placeholders** into the suggestion object when a caller omits a
   key. The renderer now drops such keys from the rendered output so
   the agent never sees an unfilled placeholder it might try to
-  "fix". This is what makes the framework usable for SVClub-style
-  autonomous agents.
+  "fix". This is what makes the framework safe for autonomous agents
+  that mechanically merge `feedback.suggestion` into request bodies.
 - **Python client `agent_client.py`** had an infinite recursion bug
   on empty bodies (Demo 1) — empty body → `fix_input_format` with
   empty suggestion → same empty body retried → loop forever. Fixed
