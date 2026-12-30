@@ -1252,7 +1252,6 @@ have to parse free text; it dispatches on `action` directly.
 
 ## License and contributing
 
-This framework is MIT-licensed. See [LICENSE](LICENSE).
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for
 the workflow for adding new error codes, new actions, or new
